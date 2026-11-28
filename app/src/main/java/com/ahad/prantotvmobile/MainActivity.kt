@@ -76,7 +76,7 @@ import kotlin.concurrent.thread
  * Pranto Play — general live-TV mobile player.
  *
  * Single activity, all UI built in code (same proven pattern as Pranto TV).
- * Home (continue/recents/category chips/channel list), Favourites, Search and
+ * Home (continue/recents/browse-categories/sectioned channel list), Favourites, Search and
  * Settings live behind a bottom nav; the player is a full-screen page with a
  * 16:9 video area (fullscreen in landscape), server chips, prev/next and an
  * up-next list. Playback self-heals exactly like Pranto TV: per-channel
@@ -98,6 +98,9 @@ class MainActivity : Activity() {
         const val REMOTE_LIST_URL =
             "https://raw.githubusercontent.com/AhsanRahman123/PrantoTVMobile/main/channels.m3u"
         val CATEGORY_ORDER = listOf("News", "Entertainment", "Movies", "Sports", "Music", "Comedy", "Documentary", "Lifestyle", "Kids", "Cartoon", "Anime", "Adult")
+        // v1.1: list groups are "<Country> · <Subcategory>"; countries in
+        // browse/display order (matches the channels.m3u file order).
+        val COUNTRY_ORDER = listOf("Bangladesh", "India", "Pakistan", "UK", "USA", "International")
         val ACCENT = Color.parseColor("#CC2229")
         val ACCENT_DARK = Color.parseColor("#9E1B21")
         val ACCENT_SOFT = Color.parseColor("#D1C8B9")
@@ -144,7 +147,7 @@ class MainActivity : Activity() {
     private lateinit var homeListBox: LinearLayout
     private lateinit var continueBox: LinearLayout
     private lateinit var recentsBox: LinearLayout
-    private lateinit var chipsRow: LinearLayout
+    private lateinit var browseBox: LinearLayout
     private lateinit var favListBox: LinearLayout
     private lateinit var searchInput: EditText
     private lateinit var searchListBox: LinearLayout
@@ -154,7 +157,16 @@ class MainActivity : Activity() {
     private lateinit var nowPlayingBtn: Button
     private var navButtons = mutableListOf<TextView>()
     private var currentPage = 0
-    private var homeFilter = ALL
+
+    // ---------- Categories browse (v1.1) ----------
+    // A page inside the Home tab (not a bottom-nav tab): countries first,
+    // then a country's subcategories, then that group's channel list.
+    // catGroup != null -> group list; else catCountry != null -> that
+    // country's subcategories; else the country cards.
+    private lateinit var pageCategories: ScrollView
+    private lateinit var categoriesBox: LinearLayout
+    private var catCountry: String? = null
+    private var catGroup: String? = null
 
     private lateinit var playerRoot: LinearLayout
     private lateinit var playerHeader: LinearLayout
@@ -528,17 +540,21 @@ class MainActivity : Activity() {
         homeCol.addView(continueBox)
         recentsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         homeCol.addView(recentsBox)
-        val chipsScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setPadding(0, dp(6), 0, dp(8))
-        }
-        chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        chipsScroll.addView(chipsRow)
-        homeCol.addView(chipsScroll)
+        browseBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        homeCol.addView(browseBox)
         homeListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         homeCol.addView(homeListBox)
         pageHome.addView(homeCol)
         pageBox.addView(pageHome)
+
+        // --- Categories page (v1.1, inside the Home tab) ---
+        pageCategories = ScrollView(this).apply { visibility = View.GONE }
+        categoriesBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(16))
+        }
+        pageCategories.addView(categoriesBox)
+        pageBox.addView(pageCategories)
 
         // --- Favourites page ---
         pageFav = ScrollView(this).apply { visibility = View.GONE }
@@ -2156,6 +2172,12 @@ class MainActivity : Activity() {
 
     private fun showPage(i: Int) {
         currentPage = i
+        // The categories page belongs to Home; any tab switch closes it.
+        if (::pageCategories.isInitialized) {
+            pageCategories.visibility = View.GONE
+            catCountry = null
+            catGroup = null
+        }
         pageHome.visibility = if (i == 0) View.VISIBLE else View.GONE
         pageFav.visibility = if (i == 1) View.VISIBLE else View.GONE
         pageSearch.visibility = if (i == 2) View.VISIBLE else View.GONE
@@ -2219,39 +2241,228 @@ class MainActivity : Activity() {
             h.addView(row)
             recentsBox.addView(h)
         }
-        // Category chips
-        chipsRow.removeAllViews()
-        val cats = mutableListOf(ALL)
-        for (c in CATEGORY_ORDER) if (channels.any { it.group == c }) cats.add(c)
-        for (c in cats) {
-            val selected = homeFilter == c
-            val chip = label(c, 14f, if (selected) Color.WHITE else ACCENT_DARK,
-                bold = true, gravity = Gravity.CENTER).apply {
-                background = if (selected) roundedBg(ACCENT, 16) else roundedBg(TAUPE, 16, ACCENT)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                isClickable = true
-                setOnClickListener { homeFilter = c; refreshHome() }
-            }
-            chipsRow.addView(chip, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(8) })
+        // Browse-categories entry (v1.1 — replaces the old sideways chip
+        // row, which Pranto found way too complicated)
+        browseBox.removeAllViews()
+        val browseCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(IVORY, 12, ACCENT)
+            setPadding(dp(16), dp(13), dp(12), dp(13))
+            isClickable = true
+            setOnClickListener { openCategories() }
         }
-        // Channel list
+        browseCard.addView(label("🗂", 21f, ACCENT, gravity = Gravity.CENTER),
+            LinearLayout.LayoutParams(dp(34), ViewGroup.LayoutParams.WRAP_CONTENT))
+        val browseTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        browseTexts.addView(label("Browse categories", 16.5f, INK, bold = true))
+        browseTexts.addView(label("By country — news, entertainment, cartoon & more",
+            12.5f, MUTED))
+        browseCard.addView(browseTexts, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        browseCard.addView(label("›", 26f, ACCENT, bold = true, gravity = Gravity.CENTER),
+            LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT))
+        browseBox.addView(browseCard)
+        browseBox.setPadding(0, dp(10), 0, dp(2))
+        // Channel list — sectioned by group (v1.1): a modern header band
+        // between category groups; groups in country/subcategory order,
+        // channels A-Z inside each group.
         homeListBox.removeAllViews()
-        val shown = if (homeFilter == ALL) channels else channels.filter { it.group == homeFilter }
-        if (shown.isEmpty()) {
+        if (channels.isEmpty()) {
             homeListBox.addView(label("No channels here yet.", 15f, MUTED))
-        } else if (homeFilter == ALL) {
-            for (c in CATEGORY_ORDER) {
-                val inCat = shown.filter { it.group == c }
-                if (inCat.isEmpty()) continue
-                homeListBox.addView(sectionTitle("$c (${inCat.size})"))
-                for (ch in inCat) homeListBox.addView(channelRow(ch, showCategory = false))
-            }
-            val others = shown.filter { it.group !in CATEGORY_ORDER }
-            for (ch in others) homeListBox.addView(channelRow(ch, showCategory = true))
         } else {
-            for (ch in shown) homeListBox.addView(channelRow(ch, showCategory = false))
+            var first = true
+            for (g in orderedGroups()) {
+                val inGroup = channels.filter { it.group == g }
+                    .sortedBy { it.name.lowercase() }
+                homeListBox.addView(sectionBand(g, inGroup.size, first))
+                first = false
+                for (ch in inGroup) homeListBox.addView(channelRow(ch, showCategory = false))
+            }
+        }
+        // A list refresh can land while the categories page is open.
+        if (::pageCategories.isInitialized && pageCategories.visibility == View.VISIBLE) {
+            refreshCategories()
+        }
+    }
+
+    // ---------- categories browse (v1.1) ----------
+
+    /** Split a list group "<Country> · <Subcategory>"; a bare group (no
+     *  separator, e.g. "Adult") reports itself as both parts. */
+    private fun splitGroup(group: String): Pair<String, String> {
+        val i = group.indexOf('·')
+        return if (i >= 0) {
+            group.substring(0, i).trim() to group.substring(i + 1).trim()
+        } else {
+            group.trim() to group.trim()
+        }
+    }
+
+    /** Distinct groups present in the list, in display order: country
+     *  order, then subcategory order; bare groups (Adult) last. */
+    private fun orderedGroups(): List<String> {
+        fun key(g: String): Triple<Int, Int, String> {
+            val (country, sub) = splitGroup(g)
+            val cr = if (!g.contains('·')) 90
+                else COUNTRY_ORDER.indexOf(country).let { if (it < 0) 50 else it }
+            val sr = CATEGORY_ORDER.indexOf(sub).let { if (it < 0) 50 else it }
+            return Triple(cr, sr, g)
+        }
+        return channels.map { it.group }.distinct().sortedWith(
+            compareBy({ key(it).first }, { key(it).second }, { key(it).third }))
+    }
+
+    /** Distinct countries present, in browse order (bare groups last). */
+    private fun orderedCountries(): List<String> {
+        val bare = channels.filter { !it.group.contains('·') }
+            .map { it.group.trim() }.toSet()
+        return channels.map { splitGroup(it.group).first }.distinct().sortedWith(
+            compareBy(
+                { c: String -> if (c in bare) 90
+                    else COUNTRY_ORDER.indexOf(c).let { if (it < 0) 50 else it } },
+                { c: String -> c }))
+    }
+
+    /** Modern section header band for the Home list: taupe band, red
+     *  group name, channel count on the right. Visual only. */
+    private fun sectionBand(group: String, count: Int, first: Boolean): View {
+        val band = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(TAUPE, 10)
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+        }
+        band.addView(label(group, 15f, ACCENT_DARK, bold = true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        band.addView(label(if (count == 1) "1 channel" else "$count channels",
+            12.5f, MUTED, bold = true))
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(band)
+        }
+        wrap.setPadding(0, if (first) dp(8) else dp(18), 0, dp(8))
+        return wrap
+    }
+
+    /** A tappable browse row (country card / subcategory row). */
+    private fun browseRow(title: String, sub: String, action: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(IVORY, 12, LINE)
+            setPadding(dp(16), dp(13), dp(12), dp(13))
+            isClickable = true
+            setOnClickListener { action() }
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(label(title, 16.5f, INK, bold = true))
+        if (sub.isNotEmpty()) texts.addView(label(sub, 12.5f, MUTED))
+        row.addView(texts, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(label("›", 24f, ACCENT, bold = true, gravity = Gravity.CENTER),
+            LinearLayout.LayoutParams(dp(22), ViewGroup.LayoutParams.WRAP_CONTENT))
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(row)
+        }
+        wrap.setPadding(0, 0, 0, dp(10))
+        return wrap
+    }
+
+    private fun openCategories() {
+        catCountry = null
+        catGroup = null
+        pageHome.visibility = View.GONE
+        pageCategories.visibility = View.VISIBLE
+        refreshCategories()
+        pageCategories.scrollTo(0, 0)
+    }
+
+    private fun closeCategories() {
+        pageCategories.visibility = View.GONE
+        catCountry = null
+        catGroup = null
+        if (currentPage == 0) pageHome.visibility = View.VISIBLE
+    }
+
+    /** One step back inside the categories page; at the top level it
+     *  returns to Home. Used by the in-page back arrow and Back key. */
+    private fun categoriesBack() {
+        when {
+            catGroup != null -> { catGroup = null; refreshCategories() }
+            catCountry != null -> { catCountry = null; refreshCategories() }
+            else -> { closeCategories(); return }
+        }
+        pageCategories.scrollTo(0, 0)
+    }
+
+    private fun refreshCategories() {
+        categoriesBox.removeAllViews()
+        val group = catGroup
+        val country = catCountry
+        // header: back arrow + title for the current level
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        val back = label("←", 24f, ACCENT_DARK, gravity = Gravity.CENTER).apply {
+            isClickable = true
+            setOnClickListener { categoriesBack() }
+        }
+        head.addView(back, LinearLayout.LayoutParams(dp(44), dp(44)))
+        head.addView(label(group ?: country ?: "Categories", 19f, INK, bold = true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        categoriesBox.addView(head)
+        when {
+            group != null -> {
+                val inGroup = channels.filter { it.group == group }
+                    .sortedBy { it.name.lowercase() }
+                if (inGroup.isEmpty()) {
+                    categoriesBox.addView(label("No channels here yet.", 15f, MUTED))
+                } else {
+                    for (ch in inGroup) {
+                        categoriesBox.addView(channelRow(ch, showCategory = false))
+                    }
+                }
+            }
+            country != null -> {
+                val subs = orderedGroups().filter { splitGroup(it).first == country }
+                for (g in subs) {
+                    val n = channels.count { it.group == g }
+                    categoriesBox.addView(browseRow(
+                        splitGroup(g).second,
+                        if (n == 1) "1 channel" else "$n channels"
+                    ) { catGroup = g; refreshCategories(); pageCategories.scrollTo(0, 0) })
+                }
+            }
+            else -> {
+                // "All channels" card — back to the full sectioned list
+                val allCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = roundedBg(ACCENT, 12)
+                    setPadding(dp(16), dp(14), dp(16), dp(14))
+                    isClickable = true
+                    setOnClickListener { closeCategories() }
+                }
+                allCard.addView(label("All channels", 17f, Color.WHITE, bold = true))
+                allCard.addView(label(
+                    "${channels.size} channels — the full list, grouped by category",
+                    12.5f, Color.WHITE))
+                val allWrap = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(allCard)
+                }
+                allWrap.setPadding(0, 0, 0, dp(10))
+                categoriesBox.addView(allWrap)
+                for (c in orderedCountries()) {
+                    val n = channels.count { splitGroup(it.group).first == c }
+                    categoriesBox.addView(browseRow(
+                        c, if (n == 1) "1 channel" else "$n channels"
+                    ) { catCountry = c; refreshCategories(); pageCategories.scrollTo(0, 0) })
+                }
+            }
         }
     }
 
@@ -2319,7 +2530,7 @@ class MainActivity : Activity() {
         })
         settingsBox.addView(sectionTitle("About"))
         settingsBox.addView(label(
-            "Pranto Play v1.0\n" +
+            "Pranto Play v1.1\n" +
                 "${channels.size} channels • " +
                 "${channels.sumOf { it.urls.size }} streams\n" +
                 "Channel list updates itself from GitHub — no app update needed for new channels.",
@@ -2394,7 +2605,11 @@ class MainActivity : Activity() {
         if (playerVisible && (isFullscreen ||
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)) {
             exitFullscreen()
-        } else if (playerVisible) closePlayer() else super.onBackPressed()
+        } else if (playerVisible) closePlayer()
+        // v1.1: Back walks the categories page back before leaving Home
+        else if (::pageCategories.isInitialized &&
+            pageCategories.visibility == View.VISIBLE) categoriesBack()
+        else super.onBackPressed()
     }
 
     private fun updateNowPlayingBar() {
